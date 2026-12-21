@@ -20,6 +20,7 @@ func NewGetCmd() *cobra.Command {
 		columns        string
 		output         string
 		showDetails    string
+		branch         string
 		manifestFile   string
 		configFiles    []string
 		input          string
@@ -62,6 +63,11 @@ Only one of these options should be used at a time.`,
 				return err
 			}
 
+			if cmd.Flags().Changed("branch") && strings.TrimSpace(branch) == "" {
+				return fmt.Errorf("--branch cannot be empty")
+			}
+			branchRef := strings.TrimSpace(branch)
+
 			count := 0
 			if projectKey != "" {
 				count++
@@ -85,7 +91,7 @@ Only one of these options should be used at a time.`,
 
 			var cols []string
 
-			options := models.RepositoryOptions{}
+			options := models.RepositoryOptions{Branch: branchRef}
 			// Track exactly what user requested to control output stripping
 			requestedRepository := false
 			requestedWebhooks := false
@@ -148,6 +154,7 @@ Only one of these options should be used at a time.`,
 					DefaultBranch:  false,
 					Manifest:       false,
 					RequiredBuilds: false,
+					Branch:         branchRef,
 				}
 				if utils.HasOption(columns, "defaultBranch") {
 					options.DefaultBranch = true
@@ -298,6 +305,7 @@ Only one of these options should be used at a time.`,
 	cmd.Flags().StringVarP(&repositorySlug, "repositorySlug", "s", "", "Comma-separated repository identifiers in format <projectKey>/<repositorySlug>")
 	cmd.Flags().StringVar(&columns, "columns", "", "Comma-separated list of fields to display (for plain output)")
 	cmd.Flags().StringVarP(&output, "output", "o", "plain", "Output format: plain|yaml|json")
+	cmd.Flags().StringVar(&branch, "branch", "", "Branch, tag or commit ref to read --manifest-file and --config-file from (default: repository default branch)")
 	cmd.Flags().StringVar(&manifestFile, "manifest-file", "", "Path to the manifest file to output")
 	cmd.Flags().StringSliceVar(&configFiles, "config-file", []string{}, "Config file(s) to output as separate sections in format key=filepath (repeat flag or use comma-separated values)")
 	cmd.Flags().StringVar(&showDetails, "show-details", "repository", `Comma-separated list of options to include in YAML/JSON output

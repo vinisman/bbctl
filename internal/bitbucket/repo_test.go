@@ -151,6 +151,140 @@ func TestGetBranchPermissions_RunsConcurrently(t *testing.T) {
 	}
 }
 
+func TestGetManifestAt_UsesBranchQuery(t *testing.T) {
+	const branch = "feature/foo & bar"
+	var (
+		mu        sync.Mutex
+		gotQuery  string
+		gotMethod string
+		gotPath   string
+	)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotQuery = r.URL.Query().Get("at")
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"version":1}`))
+	}))
+	defer ts.Close()
+
+	c := newTestClient(t, ts.URL)
+	got, err := c.GetManifestAt("PK", "repo", "configs/app.json", branch)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got["version"] != float64(1) {
+		t.Fatalf("unexpected parsed manifest: %v", got)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if gotMethod != http.MethodGet {
+		t.Fatalf("method = %q", gotMethod)
+	}
+	if gotPath != "/api/1.0/projects/PK/repos/repo/raw/configs/app.json" {
+		t.Fatalf("path = %q", gotPath)
+	}
+	if gotQuery != branch {
+		t.Fatalf("at query = %q, want %q", gotQuery, branch)
+	}
+}
+
+func TestGetManifest_DefaultBranchHasNoAtQuery(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		hasAt bool
+		calls int
+	)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls++
+		_, hasAt = r.URL.Query()["at"]
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"version":2}`))
+	}))
+	defer ts.Close()
+
+	c := newTestClient(t, ts.URL)
+	if _, err := c.GetManifest("PK", "repo", "manifest.json"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("expected 1 request, got %d", calls)
+	}
+	if hasAt {
+		t.Fatalf("default-branch request must not contain at query parameter")
+	}
+}
+
+func TestEnrichRepository_ConfigsAndManifestUseBranch(t *testing.T) {
+	const branch = "release/1.0"
+	var (
+		mu       sync.Mutex
+		seenAt   = map[string]string{}
+		requests int
+	)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests++
+		seenAt[r.URL.Path] = r.URL.Query().Get("at")
+		mu.Unlock()
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/raw/manifest.json"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"services":["api"]}`))
+		case strings.HasSuffix(r.URL.Path, "/raw/config.yaml"):
+			w.Header().Set("Content-Type", "application/yaml")
+			_, _ = w.Write([]byte("build:\n  template: kotlin\n"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+
+	c := newTestClient(t, ts.URL)
+	manifestPath := "manifest.json"
+	repo, err := c.enrichRepository(models.ExtendedRepository{
+		ProjectKey:     "PK",
+		RepositorySlug: "repo",
+	}, "PK", models.RepositoryOptions{
+		Manifest:      true,
+		ManifestPath:  &manifestPath,
+		ConfigFiles:   true,
+		ConfigFileMap: map[string]string{"config": "config.yaml"},
+		Branch:        branch,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if repo.Manifest == nil || (*repo.Manifest)["services"] == nil {
+		t.Fatalf("manifest not populated: %+v", repo.Manifest)
+	}
+	if repo.ConfigFiles == nil || (*repo.ConfigFiles)["config"] == nil {
+		t.Fatalf("config files not populated: %+v", repo.ConfigFiles)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if requests != 2 {
+		t.Fatalf("expected 2 raw requests, got %d", requests)
+	}
+	for _, path := range []string{
+		"/api/1.0/projects/PK/repos/repo/raw/manifest.json",
+		"/api/1.0/projects/PK/repos/repo/raw/config.yaml",
+	} {
+		if got := seenAt[path]; got != branch {
+			t.Fatalf("path %s: at query = %q, want %q", path, got, branch)
+		}
+	}
+}
+
 // A single repo failure: the call returns an error mentioning the repo slug.
 func TestGetBranchPermissions_CollectsError(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

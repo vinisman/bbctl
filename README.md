@@ -290,6 +290,11 @@ repositories:
         template: kotlin
 ```
 
+Specify a branch, tag or commit to read manifest/config files from
+```
+$ bbctl repo get -s PROJECT_1/repo1 --show-details configs --branch feature/my-branch --config-file config=config.yaml -o yaml
+```
+
 Show only defaultBranch (flat field) without full repository payload
 ```
 $ bbctl repo get -s PROJECT_1/repo1 --show-details defaultBranch -o json
@@ -310,6 +315,7 @@ Notes about --show-details:
 - An explicitly empty value is invalid: `--show-details ""` will return an error.
 - `--manifest-file` keeps legacy behavior and fills the `manifest` section.
 - `--config-file` can be repeated (or passed comma-separated). Format: `key=filepath`. Each file is output as a separate top-level section using the specified key, e.g. `--config-file manifest=manifest.json`.
+- `--branch` selects a branch, tag or commit ref for `--manifest-file` and `--config-file` (passed as Bitbucket raw endpoint `at` parameter). Without it, the repository default branch is used.
 
 Create repositories from YAML
 ```

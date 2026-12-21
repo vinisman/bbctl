@@ -66,7 +66,7 @@ func TestRepoCommandFlags(t *testing.T) {
 		cmd   *cobra.Command
 		flags []string
 	}{
-		{"get", NewGetCmd(), []string{"projectKey", "repositorySlug", "columns", "output", "manifest-file", "config-file", "show-details", "input"}},
+		{"get", NewGetCmd(), []string{"projectKey", "repositorySlug", "columns", "output", "branch", "manifest-file", "config-file", "show-details", "input"}},
 		{"create", NewCreateCmd(), []string{"projectKey", "name", "repositorySlug", "desc", "default-branch", "input", "output"}},
 		{"update", NewUpdateCmd(), []string{"repositorySlug", "name", "desc", "default-branch", "input", "newProjectKey", "output"}},
 		{"delete", NewDeleteCmd(), []string{"repositorySlug", "input"}},
@@ -115,6 +115,8 @@ func TestRepoValidation(t *testing.T) {
 		{"get without args", NewGetCmd(), nil, "please specify exactly one of --projectKey, --repositorySlug or --input"},
 		{"get two options", NewGetCmd(), []string{"--projectKey", "DEMO", "--repositorySlug", "DEMO/app"}, "please specify exactly one of --projectKey, --repositorySlug or --input"},
 		{"get empty show-details", NewGetCmd(), []string{"--projectKey", "DEMO", "--show-details="}, "--show-details cannot be empty"},
+		{"get empty branch", NewGetCmd(), []string{"--projectKey", "DEMO", "--branch="}, "--branch cannot be empty"},
+		{"get whitespace branch", NewGetCmd(), []string{"--projectKey", "DEMO", "--branch", "   "}, "--branch cannot be empty"},
 	}
 
 	for _, tt := range tests {
