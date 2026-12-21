@@ -2,6 +2,7 @@ package project
 
 import (
 	"github.com/spf13/cobra"
+	defaultreviewer "github.com/vinisman/bbctl/cmd/project/default-reviewer"
 	"github.com/vinisman/bbctl/cmd/project/permission"
 )
 
@@ -19,6 +20,9 @@ func NewProjectCmd() *cobra.Command {
 
 		// permissions
 		permission.ProjectPermissionCmd(),
+
+		// default-reviewers
+		defaultreviewer.ProjectDefaultReviewerCmd(),
 	)
 
 	return cmd

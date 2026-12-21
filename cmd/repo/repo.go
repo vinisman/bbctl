@@ -3,6 +3,7 @@ package repo
 import (
 	"github.com/spf13/cobra"
 	branchpermission "github.com/vinisman/bbctl/cmd/repo/branch-permission"
+	defaultreviewer "github.com/vinisman/bbctl/cmd/repo/default-reviewer"
 	"github.com/vinisman/bbctl/cmd/repo/permission"
 	requiredbuild "github.com/vinisman/bbctl/cmd/repo/required-build"
 	reviewergroup "github.com/vinisman/bbctl/cmd/repo/reviewer-group"
@@ -36,6 +37,9 @@ func NewRepoCmd() *cobra.Command {
 
 		// reviewer-groups
 		reviewergroup.RepoReviewerGroupCmd(),
+
+		// default-reviewers
+		defaultreviewer.RepoDefaultReviewerCmd(),
 
 		// workzone
 		workzonecmd.RepoWorkzoneCmd(),

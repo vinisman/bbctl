@@ -1,0 +1,5 @@
+repositories:
+  - projectKey: DEMO
+    repositorySlug: app-api
+  - projectKey: DEMO
+    repositorySlug: app-web

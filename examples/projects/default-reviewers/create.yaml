@@ -1,0 +1,37 @@
+projects:
+  - projectKey: DEMO
+    defaultReviewers:
+      - requiredApprovals: 1
+        reviewers:
+          - name: admin
+        reviewerGroups:
+          - name: developers
+        sourceMatcher:
+          id: "feature/*"
+          displayId: "feature/*"
+          type:
+            id: "PATTERN"
+            name: "Pattern"
+        targetMatcher:
+          id: "refs/heads/main"
+          displayId: "main"
+          type:
+            id: "BRANCH"
+            name: "Branch"
+  - projectKey: OPS
+    defaultReviewers:
+      - requiredApprovals: 2
+        reviewers:
+          - name: admin
+        sourceMatcher:
+          id: "**"
+          displayId: "**"
+          type:
+            id: "PATTERN"
+            name: "Pattern"
+        targetMatcher:
+          id: "refs/heads/main"
+          displayId: "main"
+          type:
+            id: "BRANCH"
+            name: "Branch"

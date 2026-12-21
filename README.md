@@ -36,6 +36,11 @@ BITBUCKET_PAGE_SIZE=50
   - **Get**: Retrieve users and groups with project permissions
   - **Grant**: Grant or update project permissions for users and groups
   - **Revoke**: Revoke all project permissions for users and groups
+- **Default reviewers management** (project-level):
+  - **Get**: Retrieve default reviewer conditions
+  - **Create**: Create default reviewer conditions
+  - **Update**: Update default reviewer conditions by ID
+  - **Delete**: Delete default reviewer conditions by ID
 
 ### For repositories
 - **Create** new repositories
@@ -59,6 +64,11 @@ BITBUCKET_PAGE_SIZE=50
   - **Get**: Retrieve users and groups with repository permissions
   - **Grant**: Grant or update repository permissions for users and groups
   - **Revoke**: Revoke all repository permissions for users and groups
+- **Default reviewers management** (repository-level):
+  - **Get**: Retrieve default reviewer conditions
+  - **Create**: Create default reviewer conditions
+  - **Update**: Update default reviewer conditions by ID
+  - **Delete**: Delete default reviewer conditions by ID
 - **Workzone plugin management** for repositories:
   - **Properties**: Repository workflow properties
   - **Reviewers**: Branch reviewers list
@@ -451,6 +461,117 @@ repositories:
 - **Required fields**: Bitbucket API requires only `name` and `id` fields for users in reviewer groups
 - **Parallel processing**: All operations support parallel processing when working with multiple repositories
 - **Output formats**: All commands support `plain`, `yaml`, and `json` output formats
+
+## Default Reviewers Management Examples
+
+Default reviewers define reviewer conditions for pull requests. Conditions can be configured at the project level and at the repository level. bbctl supports `get`, `create`, `update`, and `delete` for both scopes.
+
+### Project Default Reviewers
+
+Get default reviewer conditions for projects:
+```bash
+$ bbctl project default-reviewer get -k DEMO -o yaml
+$ bbctl project default-reviewer get -k DEMO,OPS -o json
+$ bbctl project default-reviewer get -i examples/projects/default-reviewers/get.yaml
+```
+
+Create project default reviewer conditions (`examples/projects/default-reviewers/create.yaml`):
+```bash
+$ bbctl project default-reviewer create -i examples/projects/default-reviewers/create.yaml
+```
+
+```yaml
+projects:
+  - projectKey: DEMO
+    defaultReviewers:
+      - requiredApprovals: 1
+        reviewers:
+          - name: admin
+        reviewerGroups:
+          - name: developers
+        sourceMatcher:
+          id: "feature/*"
+          displayId: "feature/*"
+          type:
+            id: "PATTERN"
+            name: "Pattern"
+        targetMatcher:
+          id: "refs/heads/main"
+          displayId: "main"
+          type:
+            id: "BRANCH"
+            name: "Branch"
+```
+
+Update project default reviewer conditions (`examples/projects/default-reviewers/update.yaml`):
+```bash
+$ bbctl project default-reviewer update -i examples/projects/default-reviewers/update.yaml
+```
+Each condition must include its `id`.
+
+Delete project default reviewer conditions:
+```bash
+$ bbctl project default-reviewer delete -k DEMO --ids 1,2
+$ bbctl project default-reviewer delete -i examples/projects/default-reviewers/delete.yaml
+```
+
+### Repository Default Reviewers
+
+Get default reviewer conditions for repositories:
+```bash
+$ bbctl repo default-reviewer get -s DEMO/app-api -o yaml
+$ bbctl repo default-reviewer get -s DEMO/app-api,DEMO/app-web -o json
+$ bbctl repo default-reviewer get -i examples/repos/default-reviewers/get.yaml
+```
+
+Create repository default reviewer conditions (`examples/repos/default-reviewers/create.yaml`):
+```bash
+$ bbctl repo default-reviewer create -i examples/repos/default-reviewers/create.yaml
+```
+
+```yaml
+repositories:
+  - projectKey: DEMO
+    repositorySlug: app-api
+    defaultReviewers:
+      - requiredApprovals: 1
+        reviewers:
+          - name: admin
+        reviewerGroups:
+          - name: developers
+        sourceMatcher:
+          id: "feature/*"
+          displayId: "feature/*"
+          type:
+            id: "PATTERN"
+            name: "Pattern"
+        targetMatcher:
+          id: "refs/heads/main"
+          displayId: "main"
+          type:
+            id: "BRANCH"
+            name: "Branch"
+```
+
+Update repository default reviewer conditions (`examples/repos/default-reviewers/update.yaml`):
+```bash
+$ bbctl repo default-reviewer update -i examples/repos/default-reviewers/update.yaml
+```
+Each condition must include its `id`.
+
+Delete repository default reviewer conditions:
+```bash
+$ bbctl repo default-reviewer delete -s DEMO/app-api --ids 1,2
+$ bbctl repo default-reviewer delete -k DEMO -s app-api --ids 1,2
+$ bbctl repo default-reviewer delete -i examples/repos/default-reviewers/delete.yaml
+```
+
+**Notes:**
+- `reviewers` can use `name` (ID is resolved automatically) or `id` (avoids an extra API call).
+- `reviewerGroups` can use `name` (resolved within the project or repository scope, including pagination) or `id`.
+- Both `sourceMatcher` and `targetMatcher` are required for `create` and `update`; each must contain `id` and `type.id`.
+- `update` requires `id` for every condition; `delete` accepts `--ids` or a YAML/JSON file with condition IDs.
+- `create`/`update` support optional `-o yaml` or `-o json` output; `get` supports `plain` (default), `yaml`, and `json`.
 
 ## Branch Permissions Management Examples
 
