@@ -2,6 +2,7 @@ package models
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -55,6 +56,27 @@ type ProjectDefaultReviewers struct {
 // commands.
 type ProjectDefaultReviewerYaml struct {
 	Projects []ProjectDefaultReviewers `json:"projects" yaml:"projects"`
+}
+
+// Normalize sorts reviewers and reviewer groups into a deterministic order.
+// Bitbucket treats both lists as unordered sets, so sorting avoids artificial
+// differences when comparing conditions (for example in diff/apply).
+func (c *DefaultReviewerCondition) Normalize() {
+	sort.SliceStable(c.Reviewers, func(i, j int) bool {
+		if c.Reviewers[i].Id != c.Reviewers[j].Id {
+			return c.Reviewers[i].Id < c.Reviewers[j].Id
+		}
+		return c.Reviewers[i].Name < c.Reviewers[j].Name
+	})
+	sort.SliceStable(c.ReviewerGroups, func(i, j int) bool {
+		if c.ReviewerGroups[i].Id != c.ReviewerGroups[j].Id {
+			return c.ReviewerGroups[i].Id < c.ReviewerGroups[j].Id
+		}
+		if c.ReviewerGroups[i].Name != c.ReviewerGroups[j].Name {
+			return c.ReviewerGroups[i].Name < c.ReviewerGroups[j].Name
+		}
+		return c.ReviewerGroups[i].Description < c.ReviewerGroups[j].Description
+	})
 }
 
 // Validate checks common constraints required by the Bitbucket API.

@@ -48,6 +48,8 @@ func GenerateRepoDiff[T any, ID comparable](src, tgt []models.ExtendedRepository
 	}
 
 	sourceMap, targetMap, keys := BuildRepoMapsAndKeys(src, tgt)
+	warnDuplicateRepoKeys("source", src)
+	warnDuplicateRepoKeys("target", tgt)
 
 	for _, key := range keys {
 		sourceRepo, inS := sourceMap[key]
@@ -112,6 +114,9 @@ type RepoItemOps[T any, ID comparable] struct {
 func DiffRepoItems[T any, ID comparable](sourceRepo, targetRepo models.ExtendedRepository, ops RepoItemOps[T, ID]) (create []T, update []T, delete_ []T) {
 	srcItems := ops.GetItems(sourceRepo)
 	tgtItems := ops.GetItems(targetRepo)
+	scope := sourceRepo.ProjectKey + "/" + sourceRepo.RepositorySlug
+	warnDuplicateRepoItemIDs("source "+scope, srcItems, ops.GetID)
+	warnDuplicateRepoItemIDs("target "+scope, tgtItems, ops.GetID)
 
 	srcByID := map[ID]T{}
 	tgtByID := map[ID]T{}
@@ -127,10 +132,16 @@ func DiffRepoItems[T any, ID comparable](sourceRepo, targetRepo models.ExtendedR
 		}
 	}
 
-	// delete: IDs present in source but not in target
-	for id, it := range srcByID {
-		if _, ok := tgtByID[id]; !ok {
-			delete_ = append(delete_, it)
+	// delete: IDs present in source but not in target (deterministic: source order)
+	delSeen := map[ID]bool{}
+	for _, it := range srcItems {
+		id, ok := ops.GetID(it)
+		if !ok {
+			continue
+		}
+		if _, inTarget := tgtByID[id]; !inTarget && !delSeen[id] {
+			delSeen[id] = true
+			delete_ = append(delete_, srcByID[id])
 		}
 	}
 
@@ -146,9 +157,16 @@ func DiffRepoItems[T any, ID comparable](sourceRepo, targetRepo models.ExtendedR
 		}
 	}
 
-	// update: IDs present in both but with differences
-	for id, tgt := range tgtByID {
-		if src, ok := srcByID[id]; ok {
+	// update: IDs present in both but with differences (deterministic: target order)
+	updSeen := map[ID]bool{}
+	for _, it := range tgtItems {
+		id, ok := ops.GetID(it)
+		if !ok || updSeen[id] {
+			continue
+		}
+		updSeen[id] = true
+		if src, exists := srcByID[id]; exists {
+			tgt := tgtByID[id]
 			if !ops.Equal(src, tgt) {
 				update = append(update, tgt)
 			}
@@ -156,6 +174,31 @@ func DiffRepoItems[T any, ID comparable](sourceRepo, targetRepo models.ExtendedR
 	}
 
 	return create, update, delete_
+}
+
+func warnDuplicateRepoKeys(label string, repos []models.ExtendedRepository) {
+	seen := map[string]bool{}
+	for _, r := range repos {
+		key := r.ProjectKey + "/" + r.RepositorySlug
+		if seen[key] {
+			Warnf("%s: duplicate repository entry for %s (last one wins)", label, key)
+		}
+		seen[key] = true
+	}
+}
+
+func warnDuplicateRepoItemIDs[T any, ID comparable](label string, items []T, getID func(T) (ID, bool)) {
+	seen := map[ID]bool{}
+	for _, it := range items {
+		id, ok := getID(it)
+		if !ok {
+			continue
+		}
+		if seen[id] {
+			Warnf("%s: duplicate id %v (entries may be applied more than once)", label, id)
+		}
+		seen[id] = true
+	}
 }
 
 // ForceUpdateBySourceIDs selects from target all items whose IDs are present in source for the same repo

@@ -22,6 +22,7 @@ func DiffWebHookCmd() *cobra.Command {
 		applyRollbackOut string
 		rollbackFile     string
 		quiet            bool
+		allowEmptyTarget bool
 	)
 
 	cmd := &cobra.Command{
@@ -39,9 +40,16 @@ Options:
  - --apply-rollback-out: save a rollback plan file after successful --apply
  - --rollback: execute a rollback plan file (reverses a previous apply)`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if output != "" && output != "yaml" && output != "json" {
+				return fmt.Errorf("invalid output format: %s, allowed values: yaml, json", output)
+			}
+
 			if rollbackFile != "" {
 				if apply {
 					return fmt.Errorf("--rollback cannot be combined with --apply")
+				}
+				if source != "" || target != "" || forceUpdate || applyResultOut != "" || applyRollbackOut != "" {
+					utils.Warnf("--rollback ignores --source/--target/--force-update/--apply-result-out/--apply-rollback-out")
 				}
 				plan, err := utils.ReadRollbackPlan(rollbackFile)
 				if err != nil {
@@ -88,11 +96,11 @@ Options:
 
 			// Parse files
 			var parsedSource models.RepositoryYaml
-			if err := utils.ParseFile(source, &parsedSource); err != nil {
+			if err := utils.ParseFileWarnUnknown(source, &parsedSource); err != nil {
 				return fmt.Errorf("failed to parse source file: %w", err)
 			}
 			var parsedTarget models.RepositoryYaml
-			if err := utils.ParseFile(target, &parsedTarget); err != nil {
+			if err := utils.ParseFileWarnUnknown(target, &parsedTarget); err != nil {
 				return fmt.Errorf("failed to parse target file: %w", err)
 			}
 
@@ -102,33 +110,38 @@ Options:
 			}
 
 			if forceUpdate {
-				diff.Update = utils.ForceUpdateBySourceIDs(parsedSource.Repositories, parsedTarget.Repositories, utils.RepoItemOps[openapi.RestWebhook, int32]{
-					GetItems: func(r models.ExtendedRepository) []openapi.RestWebhook {
-						if r.Webhooks == nil {
-							return nil
-						}
-						return *r.Webhooks
-					},
-					SetItems: func(r *models.ExtendedRepository, items []openapi.RestWebhook) { r.Webhooks = &items },
-					GetID: func(it openapi.RestWebhook) (int32, bool) {
-						if it.Id == nil {
-							return 0, false
-						}
-						return *it.Id, true
-					},
-					Equal: bitbucket.AreWebhooksEqual,
-				})
+				diff.Update = utils.ForceUpdateBySourceIDs(parsedSource.Repositories, parsedTarget.Repositories, webhookOps())
 			}
 
 			if apply {
+				if len(diff.Delete) > 0 && len(parsedTarget.Repositories) == 0 && !allowEmptyTarget {
+					return fmt.Errorf("target file has no repositories while source would delete existing webhooks; pass --allow-empty-target to confirm")
+				}
 				client, err := bitbucket.NewClient(context.Background())
 				if err != nil {
 					return err
 				}
 
+				writeRollback := func(updated, created []models.ExtendedRepository) error {
+					if applyRollbackOut == "" {
+						return nil
+					}
+					rollbackPlan := utils.BuildRollbackPlan(parsedSource.Repositories, *diff, updated, created, webhookOps())
+					if err := utils.WriteRollbackPlan(applyRollbackOut, output, rollbackPlan); err != nil {
+						return fmt.Errorf("failed to write rollback plan: %w", err)
+					}
+					return nil
+				}
+				applyFailure := func(stageErr error, updated, created []models.ExtendedRepository) error {
+					if rbErr := writeRollback(updated, created); rbErr != nil {
+						return fmt.Errorf("%w (also %v)", stageErr, rbErr)
+					}
+					return stageErr
+				}
+
 				if len(diff.Delete) > 0 {
 					if err := client.DeleteWebhooks(diff.Delete); err != nil {
-						return fmt.Errorf("apply delete failed: %w", err)
+						return applyFailure(fmt.Errorf("apply delete failed: %w", err), nil, nil)
 					}
 				}
 
@@ -136,7 +149,7 @@ Options:
 				if len(diff.Update) > 0 {
 					updatedRepos, err = client.UpdateWebhooks(diff.Update)
 					if err != nil {
-						return fmt.Errorf("apply update failed: %w", err)
+						return applyFailure(fmt.Errorf("apply update failed: %w", err), updatedRepos, nil)
 					}
 				}
 
@@ -144,30 +157,12 @@ Options:
 				if len(diff.Create) > 0 {
 					createdRepos, err = client.CreateWebhooks(diff.Create)
 					if err != nil {
-						return fmt.Errorf("apply create failed: %w", err)
+						return applyFailure(fmt.Errorf("apply create failed: %w", err), updatedRepos, createdRepos)
 					}
 				}
 
-				if applyRollbackOut != "" {
-					rollbackPlan := utils.BuildRollbackPlan(parsedSource.Repositories, *diff, updatedRepos, createdRepos, utils.RepoItemOps[openapi.RestWebhook, int32]{
-						GetItems: func(r models.ExtendedRepository) []openapi.RestWebhook {
-							if r.Webhooks == nil {
-								return nil
-							}
-							return *r.Webhooks
-						},
-						SetItems: func(r *models.ExtendedRepository, items []openapi.RestWebhook) { r.Webhooks = &items },
-						GetID: func(it openapi.RestWebhook) (int32, bool) {
-							if it.Id == nil {
-								return 0, false
-							}
-							return *it.Id, true
-						},
-						Equal: bitbucket.AreWebhooksEqual,
-					})
-					if err := utils.WriteRollbackPlan(applyRollbackOut, output, rollbackPlan); err != nil {
-						return fmt.Errorf("failed to write rollback plan: %w", err)
-					}
+				if err := writeRollback(updatedRepos, createdRepos); err != nil {
+					return err
 				}
 
 				if output != "" {
@@ -211,6 +206,7 @@ Options:
 	cmd.Flags().StringVar(&applyRollbackOut, "apply-rollback-out", "", "Write rollback plan to file after successful --apply (json or yaml)")
 	cmd.Flags().StringVar(&rollbackFile, "rollback", "", "Execute rollback plan from file (reverses a previous apply)")
 	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "Suppress printing rollback plan to stdout during --rollback")
+	cmd.Flags().BoolVar(&allowEmptyTarget, "allow-empty-target", false, "Allow --apply when target file has no repositories (confirms deleting all source webhooks)")
 
 	return cmd
 }
@@ -218,7 +214,11 @@ Options:
 type WebhookDiff = models.RepoDiff
 
 func generateWebhookDiff(src, tgt []models.ExtendedRepository) (*WebhookDiff, error) {
-	return utils.GenerateRepoDiff(src, tgt, utils.RepoItemOps[openapi.RestWebhook, int32]{
+	return utils.GenerateRepoDiff(src, tgt, webhookOps())
+}
+
+func webhookOps() utils.RepoItemOps[openapi.RestWebhook, int32] {
+	return utils.RepoItemOps[openapi.RestWebhook, int32]{
 		GetItems: func(r models.ExtendedRepository) []openapi.RestWebhook {
 			if r.Webhooks == nil {
 				return nil
@@ -233,5 +233,5 @@ func generateWebhookDiff(src, tgt []models.ExtendedRepository) (*WebhookDiff, er
 			return *it.Id, true
 		},
 		Equal: bitbucket.AreWebhooksEqual,
-	})
+	}
 }

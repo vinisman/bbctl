@@ -17,6 +17,7 @@ func ProjectDefaultReviewerCmd() *cobra.Command {
 		CreateDefaultReviewerCmd(),
 		UpdateDefaultReviewerCmd(),
 		DeleteDefaultReviewerCmd(),
+		DiffDefaultReviewerCmd(),
 	)
 
 	return cmd

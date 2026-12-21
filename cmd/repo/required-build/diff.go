@@ -22,6 +22,7 @@ func DiffRequiredBuildCmd() *cobra.Command {
 		applyRollbackOut string
 		rollbackFile     string
 		quiet            bool
+		allowEmptyTarget bool
 	)
 
 	cmd := &cobra.Command{
@@ -43,10 +44,17 @@ Notes:
 		 - --apply-rollback-out: save a rollback plan file after successful --apply
 		 - --rollback: execute a rollback plan file (reverses a previous apply)`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if output != "" && output != "yaml" && output != "json" {
+				return fmt.Errorf("invalid output format: %s, allowed values: yaml, json", output)
+			}
+
 			// Rollback mode: executes a rollback plan file
 			if rollbackFile != "" {
 				if apply {
 					return fmt.Errorf("--rollback cannot be combined with --apply")
+				}
+				if source != "" || target != "" || forceUpdate || applyResultOut != "" || applyRollbackOut != "" {
+					utils.Warnf("--rollback ignores --source/--target/--force-update/--apply-result-out/--apply-rollback-out")
 				}
 				plan, err := utils.ReadRollbackPlan(rollbackFile)
 				if err != nil {
@@ -98,13 +106,13 @@ Notes:
 
 			// Parse source file
 			var parsedSource models.RepositoryYaml
-			if err := utils.ParseFile(source, &parsedSource); err != nil {
+			if err := utils.ParseFileWarnUnknown(source, &parsedSource); err != nil {
 				return fmt.Errorf("failed to parse source file: %w", err)
 			}
 
 			// Parse target file
 			var parsedTarget models.RepositoryYaml
-			if err := utils.ParseFile(target, &parsedTarget); err != nil {
+			if err := utils.ParseFileWarnUnknown(target, &parsedTarget); err != nil {
 				return fmt.Errorf("failed to parse target file: %w", err)
 			}
 
@@ -162,15 +170,35 @@ Notes:
 			}
 
 			if apply {
+				if len(diff.Delete) > 0 && len(parsedTarget.Repositories) == 0 && !allowEmptyTarget {
+					return fmt.Errorf("target file has no repositories while source would delete existing required-build conditions; pass --allow-empty-target to confirm")
+				}
 				client, err := bitbucket.NewClient(context.Background())
 				if err != nil {
 					return err
 				}
 
+				writeRollback := func(updated, created []models.ExtendedRepository) error {
+					if applyRollbackOut == "" {
+						return nil
+					}
+					rollbackPlan := utils.BuildRollbackPlan(parsedSource.Repositories, *diff, updated, created, requiredBuildOps())
+					if err := utils.WriteRollbackPlan(applyRollbackOut, output, rollbackPlan); err != nil {
+						return fmt.Errorf("failed to write rollback plan: %w", err)
+					}
+					return nil
+				}
+				applyFailure := func(stageErr error, updated, created []models.ExtendedRepository) error {
+					if rbErr := writeRollback(updated, created); rbErr != nil {
+						return fmt.Errorf("%w (also %v)", stageErr, rbErr)
+					}
+					return stageErr
+				}
+
 				// Apply in order: delete -> update -> create
 				if len(diff.Delete) > 0 {
 					if err := client.DeleteRequiredBuilds(diff.Delete); err != nil {
-						return fmt.Errorf("apply delete failed: %w", err)
+						return applyFailure(fmt.Errorf("apply delete failed: %w", err), nil, nil)
 					}
 				}
 
@@ -178,7 +206,7 @@ Notes:
 				if len(diff.Update) > 0 {
 					updatedRepos, err = client.UpdateRequiredBuilds(diff.Update)
 					if err != nil {
-						return fmt.Errorf("apply update failed: %w", err)
+						return applyFailure(fmt.Errorf("apply update failed: %w", err), updatedRepos, nil)
 					}
 				}
 
@@ -186,33 +214,13 @@ Notes:
 				if len(diff.Create) > 0 {
 					createdRepos, err = client.CreateRequiredBuilds(diff.Create)
 					if err != nil {
-						return fmt.Errorf("apply create failed: %w", err)
+						return applyFailure(fmt.Errorf("apply create failed: %w", err), updatedRepos, createdRepos)
 					}
 				}
 
 				// Optionally write rollback plan file
-				if applyRollbackOut != "" {
-					rollbackPlan := utils.BuildRollbackPlan(parsedSource.Repositories, *diff, updatedRepos, createdRepos, utils.RepoItemOps[openapi.RestRequiredBuildCondition, int64]{
-						GetItems: func(r models.ExtendedRepository) []openapi.RestRequiredBuildCondition {
-							if r.RequiredBuilds == nil {
-								return nil
-							}
-							return *r.RequiredBuilds
-						},
-						SetItems: func(r *models.ExtendedRepository, items []openapi.RestRequiredBuildCondition) {
-							r.RequiredBuilds = &items
-						},
-						GetID: func(it openapi.RestRequiredBuildCondition) (int64, bool) {
-							if it.Id == nil {
-								return 0, false
-							}
-							return *it.Id, true
-						},
-						Equal: bitbucket.AreRequiredBuildsEqual,
-					})
-					if err := utils.WriteRollbackPlan(applyRollbackOut, output, rollbackPlan); err != nil {
-						return fmt.Errorf("failed to write rollback plan: %w", err)
-					}
+				if err := writeRollback(updatedRepos, createdRepos); err != nil {
+					return err
 				}
 
 				// Optionally print apply result
@@ -260,6 +268,7 @@ Notes:
 	cmd.Flags().StringVar(&applyRollbackOut, "apply-rollback-out", "", "Write rollback plan to file after successful --apply (json or yaml)")
 	cmd.Flags().StringVar(&rollbackFile, "rollback", "", "Execute rollback plan from file (reverses a previous apply)")
 	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "Suppress printing rollback plan to stdout during --rollback")
+	cmd.Flags().BoolVar(&allowEmptyTarget, "allow-empty-target", false, "Allow --apply when target file has no repositories (confirms deleting all source conditions)")
 
 	return cmd
 }
@@ -270,7 +279,11 @@ type RequiredBuildDiff = models.RepoDiff
 // generateRequiredBuildDiff compares two sets of repositories and generates diff
 // repos1 is source (current state), repos2 is target (desired state)
 func generateRequiredBuildDiff(repos1, repos2 []models.ExtendedRepository) (*RequiredBuildDiff, error) {
-	return utils.GenerateRepoDiff(repos1, repos2, utils.RepoItemOps[openapi.RestRequiredBuildCondition, int64]{
+	return utils.GenerateRepoDiff(repos1, repos2, requiredBuildOps())
+}
+
+func requiredBuildOps() utils.RepoItemOps[openapi.RestRequiredBuildCondition, int64] {
+	return utils.RepoItemOps[openapi.RestRequiredBuildCondition, int64]{
 		GetItems: func(r models.ExtendedRepository) []openapi.RestRequiredBuildCondition {
 			if r.RequiredBuilds == nil {
 				return nil
@@ -287,5 +300,5 @@ func generateRequiredBuildDiff(repos1, repos2 []models.ExtendedRepository) (*Req
 			return *it.Id, true
 		},
 		Equal: bitbucket.AreRequiredBuildsEqual,
-	})
+	}
 }

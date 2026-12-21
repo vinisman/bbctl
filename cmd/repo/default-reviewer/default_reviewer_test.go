@@ -10,7 +10,33 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/vinisman/bbctl/internal/config"
+	"github.com/vinisman/bbctl/internal/models"
 )
+
+func testDRMatcher(id, kind string) *models.DefaultReviewerMatcher {
+	return &models.DefaultReviewerMatcher{
+		Id:        id,
+		DisplayId: id,
+		Type:      &models.DefaultReviewerMatcherType{Id: kind, Name: kind},
+	}
+}
+
+func testDRCondition(id int32, approvals int32) models.DefaultReviewerCondition {
+	return models.DefaultReviewerCondition{
+		Id:                id,
+		RequiredApprovals: approvals,
+		SourceMatcher:     testDRMatcher("feature/*", "PATTERN"),
+		TargetMatcher:     testDRMatcher("refs/heads/main", "BRANCH"),
+	}
+}
+
+func testDRRepo(project, slug string, conditions ...models.DefaultReviewerCondition) models.ExtendedRepository {
+	r := models.ExtendedRepository{ProjectKey: project, RepositorySlug: slug}
+	if conditions != nil {
+		r.DefaultReviewers = &conditions
+	}
+	return r
+}
 
 func withTestConfig(t *testing.T) {
 	t.Helper()
@@ -44,7 +70,7 @@ func TestRepoDefaultReviewerCommandTree(t *testing.T) {
 	if cmd.Use != "default-reviewer" {
 		t.Fatalf("Use = %q", cmd.Use)
 	}
-	want := []string{"get", "create", "update", "delete"}
+	want := []string{"get", "create", "update", "delete", "diff"}
 	got := map[string]bool{}
 	for _, sub := range cmd.Commands() {
 		got[sub.Name()] = true
@@ -66,6 +92,7 @@ func TestRepoDefaultReviewerCommandFlags(t *testing.T) {
 		{"create", CreateDefaultReviewerCmd(), []string{"input", "output"}},
 		{"update", UpdateDefaultReviewerCmd(), []string{"input", "output"}},
 		{"delete", DeleteDefaultReviewerCmd(), []string{"input", "projectKey", "repositorySlug", "ids"}},
+		{"diff", DiffDefaultReviewerCmd(), []string{"source", "target", "output", "apply", "force-update", "apply-result-out", "apply-rollback-out", "rollback", "quiet"}},
 	}
 
 	for _, tt := range tests {
@@ -83,6 +110,7 @@ func TestRepoDefaultReviewerValidation(t *testing.T) {
 	withTestConfig(t)
 
 	emptyRepos := writeTempFile(t, "empty.yaml", "repositories: []\n")
+	repoWithCondition := writeTempFile(t, "with-condition.yaml", "repositories:\n  - projectKey: DEMO\n    repositorySlug: app\n    defaultReviewers:\n      - id: 1\n        requiredApprovals: 1\n        sourceMatcher:\n          id: main\n          type:\n            id: BRANCH\n        targetMatcher:\n          id: main\n          type:\n            id: BRANCH\n")
 	repoWithoutConditions := writeTempFile(t, "no-conditions.yaml", "repositories:\n  - projectKey: DEMO\n    repositorySlug: app\n")
 	repoWhitespaceKey := writeTempFile(t, "whitespace-key.yaml", "repositories:\n  - projectKey: \"   \"\n    repositorySlug: app\n    defaultReviewers:\n      - requiredApprovals: 1\n        sourceMatcher:\n          id: main\n          type:\n            id: BRANCH\n        targetMatcher:\n          id: main\n          type:\n            id: BRANCH\n")
 	repoWhitespaceSlug := writeTempFile(t, "whitespace-slug.yaml", "repositories:\n  - projectKey: DEMO\n    repositorySlug: \"   \"\n    defaultReviewers:\n      - requiredApprovals: 1\n        sourceMatcher:\n          id: main\n          type:\n            id: BRANCH\n        targetMatcher:\n          id: main\n          type:\n            id: BRANCH\n")
@@ -152,6 +180,12 @@ func TestRepoDefaultReviewerValidation(t *testing.T) {
 		{"get invalid identifier", GetDefaultReviewerCmd(), []string{"--repositorySlug", "DEMO"}, "invalid repository identifier format"},
 		{"get input and flags", GetDefaultReviewerCmd(), []string{"--input", emptyRepos, "--repositorySlug", "DEMO/app"}, "--input cannot be used together"},
 		{"get empty input file", GetDefaultReviewerCmd(), []string{"--input", emptyRepos}, "no repositories found in file"},
+		{"diff missing files", DiffDefaultReviewerCmd(), nil, "both --source and --target are required"},
+		{"diff apply-result-out without apply", DiffDefaultReviewerCmd(), []string{"--source", emptyRepos, "--target", emptyRepos, "--apply-result-out", "out.json"}, "--apply-result-out can only be used together with --apply"},
+		{"diff apply-rollback-out without apply", DiffDefaultReviewerCmd(), []string{"--source", emptyRepos, "--target", emptyRepos, "--apply-rollback-out", "plan.json"}, "--apply-rollback-out can only be used together with --apply"},
+		{"diff rollback with apply", DiffDefaultReviewerCmd(), []string{"--rollback", "plan.json", "--apply"}, "--rollback cannot be combined with --apply"},
+		{"diff invalid output", DiffDefaultReviewerCmd(), []string{"--source", emptyRepos, "--target", emptyRepos, "-o", "xml"}, "invalid output format"},
+		{"diff apply empty target rejected", DiffDefaultReviewerCmd(), []string{"--source", repoWithCondition, "--target", emptyRepos, "--apply"}, "target file has no repositories"},
 	}
 
 	for _, tt := range tests {
@@ -161,5 +195,49 @@ func TestRepoDefaultReviewerValidation(t *testing.T) {
 				t.Fatalf("got error %v, want containing %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestGenerateRepositoryDefaultReviewerDiff(t *testing.T) {
+	ordered := testDRCondition(1, 1)
+	ordered.Reviewers = []models.DefaultReviewerUser{{Id: 1, Name: "a"}, {Id: 2, Name: "b"}}
+	ordered.ReviewerGroups = []models.DefaultReviewerGroup{{Id: 1, Name: "g1"}, {Id: 2, Name: "g2"}}
+
+	reordered := testDRCondition(1, 1)
+	reordered.Reviewers = []models.DefaultReviewerUser{{Id: 2, Name: "b"}, {Id: 1, Name: "a"}}
+	reordered.ReviewerGroups = []models.DefaultReviewerGroup{{Id: 2, Name: "g2"}, {Id: 1, Name: "g1"}}
+
+	src := []models.ExtendedRepository{
+		testDRRepo("DEMO", "app", ordered, testDRCondition(2, 1), testDRCondition(3, 1)),
+		testDRRepo("OPS", "old", testDRCondition(5, 1)),
+	}
+	tgt := []models.ExtendedRepository{
+		testDRRepo("DEMO", "app", reordered, testDRCondition(2, 2), testDRCondition(4, 1), testDRCondition(0, 1)),
+		testDRRepo("DEMO", "new", testDRCondition(9, 1)),
+	}
+
+	diff, err := generateRepositoryDefaultReviewerDiff(src, tgt)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(diff.Create) != 2 || len(*diff.Create[0].DefaultReviewers) != 2 || len(*diff.Create[1].DefaultReviewers) != 1 {
+		t.Fatalf("unexpected create: %+v", diff.Create)
+	}
+	if len(diff.Update) != 1 || len(*diff.Update[0].DefaultReviewers) != 1 || (*diff.Update[0].DefaultReviewers)[0].Id != 2 {
+		t.Fatalf("unexpected update: %+v", diff.Update)
+	}
+	if len(diff.Delete) != 2 {
+		t.Fatalf("unexpected delete: %+v", diff.Delete)
+	}
+	foundIDs := map[string]map[int32]bool{}
+	for _, r := range diff.Delete {
+		key := r.ProjectKey + "/" + r.RepositorySlug
+		foundIDs[key] = map[int32]bool{}
+		for _, c := range *r.DefaultReviewers {
+			foundIDs[key][c.Id] = true
+		}
+	}
+	if !foundIDs["DEMO/app"][3] || !foundIDs["OPS/old"][5] {
+		t.Fatalf("unexpected delete ids: %+v", foundIDs)
 	}
 }

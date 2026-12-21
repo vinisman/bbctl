@@ -101,6 +101,7 @@ func TestWebhookValidation(t *testing.T) {
 
 	emptyFile := writeTempFile(t, "empty.yaml", "repositories: []\n")
 	repoWithoutItems := writeTempFile(t, "repo.yaml", "repositories:\n  - projectKey: DEMO\n    repositorySlug: app\n")
+	whSource := writeTempFile(t, "wh-source.json", `{"repositories":[{"projectKey":"DEMO","repositorySlug":"app","webhooks":[{"id":1,"name":"w"}]}]}`)
 
 	tests := []struct {
 		name    string
@@ -124,6 +125,8 @@ func TestWebhookValidation(t *testing.T) {
 		{"diff apply-rollback-out without apply", DiffWebHookCmd(), []string{"--source", emptyFile, "--target", emptyFile, "--apply-rollback-out", "out.json"}, "--apply-rollback-out can only be used together with --apply"},
 		{"diff rollback with apply", DiffWebHookCmd(), []string{"--rollback", "plan.json", "--apply"}, "--rollback cannot be combined with --apply"},
 		{"diff invalid output", DiffWebHookCmd(), []string{"--source", emptyFile, "--target", emptyFile, "-o", "xml"}, "invalid output format"},
+		{"diff rollback invalid output before apply", DiffWebHookCmd(), []string{"--rollback", "/nonexistent-plan.json", "-o", "xml"}, "invalid output format"},
+		{"diff apply empty target rejected", DiffWebHookCmd(), []string{"--source", whSource, "--target", emptyFile, "--apply"}, "target file has no repositories"},
 	}
 
 	for _, tt := range tests {

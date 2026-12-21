@@ -17,6 +17,7 @@ func RepoDefaultReviewerCmd() *cobra.Command {
 		CreateDefaultReviewerCmd(),
 		UpdateDefaultReviewerCmd(),
 		DeleteDefaultReviewerCmd(),
+		DiffDefaultReviewerCmd(),
 	)
 
 	return cmd

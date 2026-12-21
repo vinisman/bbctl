@@ -51,6 +51,10 @@ func GroupRepositories(repos []models.ExtendedRepository) []models.ExtendedRepos
 				emptyWH := []openapi.RestWebhook{}
 				copy.Webhooks = &emptyWH
 			}
+			if r.DefaultReviewers != nil {
+				emptyDR := []models.DefaultReviewerCondition{}
+				copy.DefaultReviewers = &emptyDR
+			}
 			repoMap[key] = &copy
 			order = append(order, key)
 			entry = &copy
@@ -70,6 +74,14 @@ func GroupRepositories(repos []models.ExtendedRepository) []models.ExtendedRepos
 				entry.Webhooks = &empty
 			}
 			*entry.Webhooks = append(*entry.Webhooks, (*r.Webhooks)...)
+		}
+		// merge default reviewers
+		if r.DefaultReviewers != nil && len(*r.DefaultReviewers) > 0 {
+			if entry.DefaultReviewers == nil {
+				empty := []models.DefaultReviewerCondition{}
+				entry.DefaultReviewers = &empty
+			}
+			*entry.DefaultReviewers = append(*entry.DefaultReviewers, (*r.DefaultReviewers)...)
 		}
 	}
 
@@ -105,6 +117,21 @@ func GroupRepositories(repos []models.ExtendedRepository) []models.ExtendedRepos
 				dedup = append(dedup, wh)
 			}
 			*entry.Webhooks = dedup
+		}
+		// dedup default reviewers by id (int32)
+		if entry.DefaultReviewers != nil && len(*entry.DefaultReviewers) > 0 {
+			seen := make(map[int32]bool)
+			dedup := make([]models.DefaultReviewerCondition, 0, len(*entry.DefaultReviewers))
+			for _, dr := range *entry.DefaultReviewers {
+				if dr.Id > 0 {
+					if seen[dr.Id] {
+						continue
+					}
+					seen[dr.Id] = true
+				}
+				dedup = append(dedup, dr)
+			}
+			*entry.DefaultReviewers = dedup
 		}
 	}
 
@@ -169,6 +196,10 @@ func SortRepositoriesStable(repos []models.ExtendedRepository) []models.Extended
 				return li < lj
 			})
 			nr.Webhooks = &dup
+		}
+		if r.DefaultReviewers != nil {
+			dup := copyAndSortDefaultReviewerConditions(*r.DefaultReviewers)
+			nr.DefaultReviewers = &dup
 		}
 		out = append(out, nr)
 	}
