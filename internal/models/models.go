@@ -50,6 +50,7 @@ type RepositoryOptions struct {
 	ConfigFiles    bool
 	ConfigFileMap  map[string]string
 	RequiredBuilds bool
+	Branch         string
 }
 
 type RepositoryYaml struct {

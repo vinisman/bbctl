@@ -265,6 +265,13 @@ func (c *Client) GetDefaultBranch(projectKey, repoSlug string) (string, error) {
 }
 
 func (c *Client) GetManifest(projectKey, repoSlug, filePath string) (map[string]any, error) {
+	return c.GetManifestAt(projectKey, repoSlug, filePath, "")
+}
+
+// GetManifestAt fetches and parses a manifest or config file. If ref is not
+// empty, it is passed as the Bitbucket raw endpoint "at" query parameter
+// (branch, tag or commit); otherwise the repository default branch is used.
+func (c *Client) GetManifestAt(projectKey, repoSlug, filePath, ref string) (map[string]any, error) {
 	if projectKey == "" || repoSlug == "" || filePath == "" {
 		return nil, fmt.Errorf("projectKey, repoSlug and filePath must be provided")
 	}
@@ -282,6 +289,9 @@ func (c *Client) GetManifest(projectKey, repoSlug, filePath string) (map[string]
 	rawURL := fmt.Sprintf("%s/api/1.0/projects/%s/repos/%s/raw/%s",
 		strings.TrimRight(baseURL, "/"), url.PathEscape(projectKey), url.PathEscape(repoSlug),
 		strings.Join(segments, "/"))
+	if ref = strings.TrimSpace(ref); ref != "" {
+		rawURL += "?" + url.Values{"at": {ref}}.Encode()
+	}
 
 	req, err := http.NewRequest("GET", rawURL, nil)
 	if err != nil {
@@ -669,7 +679,7 @@ func (c *Client) enrichRepository(r models.ExtendedRepository, projectKey string
 	}
 	// Get manifest content
 	if options.Manifest && r.RepositorySlug != "" && options.ManifestPath != nil {
-		manifest, err := c.GetManifest(projectKey, r.RepositorySlug, *options.ManifestPath)
+		manifest, err := c.GetManifestAt(projectKey, r.RepositorySlug, *options.ManifestPath, options.Branch)
 		if err == nil {
 			r.Manifest = &manifest
 		} else {
@@ -686,7 +696,7 @@ func (c *Client) enrichRepository(r models.ExtendedRepository, projectKey string
 	if options.ConfigFiles && r.RepositorySlug != "" && len(options.ConfigFileMap) > 0 {
 		configs := make(map[string]any, len(options.ConfigFileMap))
 		for key, configPath := range options.ConfigFileMap {
-			cfg, err := c.GetManifest(projectKey, r.RepositorySlug, configPath)
+			cfg, err := c.GetManifestAt(projectKey, r.RepositorySlug, configPath, options.Branch)
 			if err == nil {
 				configs[key] = cfg
 			} else {
