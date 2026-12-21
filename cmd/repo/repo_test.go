@@ -47,7 +47,7 @@ func TestRepoCommandTree(t *testing.T) {
 	want := []string{
 		"get", "create", "update", "delete", "fork",
 		"webhook", "branch-permission", "required-build",
-		"reviewer-group", "workzone", "permission",
+		"reviewer-group", "default-reviewer", "workzone", "permission",
 	}
 	got := map[string]bool{}
 	for _, sub := range cmd.Commands() {

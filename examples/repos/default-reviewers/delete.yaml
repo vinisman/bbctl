@@ -1,0 +1,10 @@
+repositories:
+  - projectKey: DEMO
+    repositorySlug: app-api
+    defaultReviewers:
+      - id: 1
+      - id: 2
+  - projectKey: DEMO
+    repositorySlug: app-web
+    defaultReviewers:
+      - id: 3

@@ -1,0 +1,5 @@
+projects:
+  - projectKey: DEMO
+    defaultReviewers:
+      - id: 1
+      - id: 2

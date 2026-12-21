@@ -28,6 +28,7 @@ type ExtendedRepository struct {
 	ConfigFiles        *map[string]any                       `json:"configFiles,omitempty" yaml:"configFiles,omitempty"`
 	RequiredBuilds     *[]openapi.RestRequiredBuildCondition `json:"requiredBuilds,omitempty" yaml:"requiredBuilds,omitempty"`
 	ReviewerGroups     *[]openapi.RestReviewerGroup          `json:"reviewerGroups,omitempty" yaml:"reviewerGroups,omitempty"`
+	DefaultReviewers   *[]DefaultReviewerCondition           `json:"defaultReviewers,omitempty" yaml:"defaultReviewers,omitempty"`
 	Workzone           *WorkzoneData                         `json:"workzone,omitempty" yaml:"workzone,omitempty"`
 }
 

@@ -44,7 +44,7 @@ func TestProjectCommandTree(t *testing.T) {
 	if cmd.Use != "project" {
 		t.Fatalf("Use = %q", cmd.Use)
 	}
-	want := []string{"get", "create", "update", "delete", "permission"}
+	want := []string{"get", "create", "update", "delete", "permission", "default-reviewer"}
 	got := map[string]bool{}
 	for _, sub := range cmd.Commands() {
 		got[sub.Name()] = true
