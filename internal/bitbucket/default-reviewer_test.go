@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/vinisman/bbctl/internal/models"
+	openapi "github.com/vinisman/bitbucket-sdk-go/openapi"
 )
 
 func testMatcher(id, matcherType string) *models.DefaultReviewerMatcher {
@@ -65,6 +66,88 @@ func TestGetProjectDefaultReviewers_FromAPI(t *testing.T) {
 	if cond.TargetMatcher == nil || cond.TargetMatcher.Id != "refs/heads/main" || cond.TargetMatcher.Type == nil || cond.TargetMatcher.Type.Id != "BRANCH" {
 		t.Fatalf("unexpected target matcher: %+v", cond.TargetMatcher)
 	}
+}
+
+func TestDefaultReviewerOrderingNormalized(t *testing.T) {
+	t.Run("from API response", func(t *testing.T) {
+		var rc openapi.RestPullRequestCondition
+		if err := json.Unmarshal([]byte(`{
+			"id": 1,
+			"requiredApprovals": 2,
+			"reviewers": [
+				{"id": 102, "name": "zed"},
+				{"id": 52, "name": "alice"},
+				{"id": 52, "name": "admin"}
+			],
+			"reviewerGroups": [
+				{"id": 3, "name": "devs"},
+				{"id": 1, "name": "ops"}
+			]
+		}`), &rc); err != nil {
+			t.Fatalf("failed to decode condition: %v", err)
+		}
+
+		got := defaultReviewerConditionFromAPI(rc)
+		wantReviewers := []models.DefaultReviewerUser{
+			{Id: 52, Name: "admin"},
+			{Id: 52, Name: "alice"},
+			{Id: 102, Name: "zed"},
+		}
+		for i, want := range wantReviewers {
+			if got.Reviewers[i] != want {
+				t.Fatalf("reviewers[%d] = %+v, want %+v", i, got.Reviewers[i], want)
+			}
+		}
+		wantGroups := []models.DefaultReviewerGroup{
+			{Id: 1, Name: "ops"},
+			{Id: 3, Name: "devs"},
+		}
+		for i, want := range wantGroups {
+			if got.ReviewerGroups[i] != want {
+				t.Fatalf("reviewerGroups[%d] = %+v, want %+v", i, got.ReviewerGroups[i], want)
+			}
+		}
+	})
+
+	t.Run("request body", func(t *testing.T) {
+		resolver := newDefaultReviewerResolver(&Client{})
+		req, err := resolver.buildRequest("PK", "r1", models.DefaultReviewerCondition{
+			RequiredApprovals: 1,
+			Reviewers: []models.DefaultReviewerUser{
+				{Id: 102, Name: "zed"},
+				{Id: 52, Name: "admin"},
+				{Id: 42, Name: "bob"},
+			},
+			ReviewerGroups: []models.DefaultReviewerGroup{
+				{Id: 3, Name: "devs"},
+				{Id: 1, Name: "ops"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		wantUsers := []struct {
+			id   int32
+			name string
+		}{{42, "bob"}, {52, "admin"}, {102, "zed"}}
+		for i, want := range wantUsers {
+			if req.Reviewers[i].Id == nil || *req.Reviewers[i].Id != want.id ||
+				req.Reviewers[i].Name == nil || *req.Reviewers[i].Name != want.name {
+				t.Fatalf("reviewers[%d] = %+v, want id=%d name=%s", i, req.Reviewers[i], want.id, want.name)
+			}
+		}
+		wantGroups := []struct {
+			id   int64
+			name string
+		}{{1, "ops"}, {3, "devs"}}
+		for i, want := range wantGroups {
+			if req.ReviewerGroups[i].Id == nil || *req.ReviewerGroups[i].Id != want.id ||
+				req.ReviewerGroups[i].Name == nil || *req.ReviewerGroups[i].Name != want.name {
+				t.Fatalf("reviewerGroups[%d] = %+v, want id=%d name=%s", i, req.ReviewerGroups[i], want.id, want.name)
+			}
+		}
+	})
 }
 
 func TestGetRepositoryDefaultReviewers_FromAPI(t *testing.T) {
@@ -550,4 +633,166 @@ func TestDeleteDefaultReviewers_NotFoundIsSkipped(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 	})
+}
+
+func TestAreDefaultReviewerConditionsEqual(t *testing.T) {
+	base := func() models.DefaultReviewerCondition {
+		return models.DefaultReviewerCondition{
+			Id:                1,
+			RequiredApprovals: 2,
+			Reviewers: []models.DefaultReviewerUser{
+				{Id: 52, Name: "admin"},
+				{Id: 42, Name: "bob"},
+			},
+			ReviewerGroups: []models.DefaultReviewerGroup{
+				{Id: 3, Name: "devs", Description: "desc"},
+				{Id: 1, Name: "ops", Description: "ops desc"},
+			},
+			SourceMatcher: testMatcher("feature/*", "PATTERN"),
+			TargetMatcher: testMatcher("refs/heads/main", "BRANCH"),
+		}
+	}
+
+	tests := []struct {
+		name   string
+		mutate func(*models.DefaultReviewerCondition)
+		want   bool
+	}{
+		{
+			name:   "same",
+			mutate: func(c *models.DefaultReviewerCondition) {},
+			want:   true,
+		},
+		{
+			name: "different order of users and groups",
+			mutate: func(c *models.DefaultReviewerCondition) {
+				c.Reviewers[0], c.Reviewers[1] = c.Reviewers[1], c.Reviewers[0]
+				c.ReviewerGroups[0], c.ReviewerGroups[1] = c.ReviewerGroups[1], c.ReviewerGroups[0]
+			},
+			want: true,
+		},
+		{
+			name: "name only matches id and name",
+			mutate: func(c *models.DefaultReviewerCondition) {
+				c.Reviewers = []models.DefaultReviewerUser{{Name: "admin"}, {Name: "bob"}}
+				c.ReviewerGroups = []models.DefaultReviewerGroup{{Name: "devs"}, {Name: "ops"}}
+			},
+			want: true,
+		},
+		{
+			name: "derived matcher metadata and group description are ignored",
+			mutate: func(c *models.DefaultReviewerCondition) {
+				c.SourceMatcher.DisplayId = "display"
+				c.SourceMatcher.Type.Name = ""
+				c.TargetMatcher.DisplayId = ""
+				c.ReviewerGroups[0].Description = "changed"
+			},
+			want: true,
+		},
+		{
+			name: "different user",
+			mutate: func(c *models.DefaultReviewerCondition) {
+				c.Reviewers[0] = models.DefaultReviewerUser{Id: 99, Name: "other"}
+			},
+			want: false,
+		},
+		{
+			name: "extra group",
+			mutate: func(c *models.DefaultReviewerCondition) {
+				c.ReviewerGroups = append(c.ReviewerGroups, models.DefaultReviewerGroup{Id: 9, Name: "extra"})
+			},
+			want: false,
+		},
+		{
+			name: "different approvals",
+			mutate: func(c *models.DefaultReviewerCondition) {
+				c.RequiredApprovals = 3
+			},
+			want: false,
+		},
+		{
+			name: "different matcher id",
+			mutate: func(c *models.DefaultReviewerCondition) {
+				c.TargetMatcher.Id = "refs/heads/develop"
+			},
+			want: false,
+		},
+		{
+			name: "different matcher type",
+			mutate: func(c *models.DefaultReviewerCondition) {
+				c.SourceMatcher.Type.Id = "BRANCH"
+			},
+			want: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := base()
+			b := base()
+			tt.mutate(&b)
+			if got := AreDefaultReviewerConditionsEqual(a, b); got != tt.want {
+				t.Fatalf("AreDefaultReviewerConditionsEqual = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestValidateDefaultReviewerConditions(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer ts.Close()
+	c := newTestClient(t, ts.URL)
+
+	valid := models.DefaultReviewerCondition{
+		Id:                1,
+		RequiredApprovals: 1,
+		Reviewers:         []models.DefaultReviewerUser{{Id: 52, Name: "admin"}},
+		SourceMatcher:     testMatcher("feature/*", "PATTERN"),
+		TargetMatcher:     testMatcher("refs/heads/main", "BRANCH"),
+	}
+
+	projects := []models.ProjectDefaultReviewers{{ProjectKey: "PK", DefaultReviewers: []models.DefaultReviewerCondition{valid}}}
+	if err := c.ValidateProjectDefaultReviewerConditions(projects, false); err != nil {
+		t.Fatalf("valid project condition rejected: %v", err)
+	}
+	repos := []models.ExtendedRepository{{
+		ProjectKey:       "PK",
+		RepositorySlug:   "r1",
+		DefaultReviewers: &[]models.DefaultReviewerCondition{valid},
+	}}
+	if err := c.ValidateRepositoryDefaultReviewerConditions(repos, false); err != nil {
+		t.Fatalf("valid repo condition rejected: %v", err)
+	}
+
+	missingMatcher := valid
+	missingMatcher.Id = 0
+	missingMatcher.TargetMatcher = nil
+	err := c.ValidateProjectDefaultReviewerConditions([]models.ProjectDefaultReviewers{{ProjectKey: "PK", DefaultReviewers: []models.DefaultReviewerCondition{missingMatcher}}}, false)
+	if err == nil || !strings.Contains(err.Error(), "targetMatcher is required") {
+		t.Fatalf("expected matcher validation error, got %v", err)
+	}
+
+	noID := valid
+	noID.Id = 0
+	err = c.ValidateRepositoryDefaultReviewerConditions([]models.ExtendedRepository{{
+		ProjectKey:       "PK",
+		RepositorySlug:   "r1",
+		DefaultReviewers: &[]models.DefaultReviewerCondition{noID},
+	}}, true)
+	if err == nil || !strings.Contains(err.Error(), "id is required") {
+		t.Fatalf("expected id validation error, got %v", err)
+	}
+
+	unresolvable := valid
+	unresolvable.Reviewers = []models.DefaultReviewerUser{{Name: "ghost-user"}}
+	err = c.ValidateRepositoryDefaultReviewerConditions([]models.ExtendedRepository{{
+		ProjectKey:       "PK",
+		RepositorySlug:   "r1",
+		DefaultReviewers: &[]models.DefaultReviewerCondition{unresolvable},
+	}}, false)
+	if err == nil || !strings.Contains(err.Error(), "reviewers[0]") {
+		t.Fatalf("expected reviewer resolution error, got %v", err)
+	}
 }

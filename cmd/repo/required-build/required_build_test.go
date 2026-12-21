@@ -101,6 +101,7 @@ func TestRequiredBuildValidation(t *testing.T) {
 
 	emptyFile := writeTempFile(t, "empty.yaml", "repositories: []\n")
 	repoWithoutItems := writeTempFile(t, "repo.yaml", "repositories:\n  - projectKey: DEMO\n    repositorySlug: app\n")
+	rbSource := writeTempFile(t, "rb-source.json", `{"repositories":[{"projectKey":"DEMO","repositorySlug":"app","requiredBuilds":[{"id":1,"buildParentKeys":["key"]}]}]}`)
 
 	tests := []struct {
 		name    string
@@ -122,6 +123,8 @@ func TestRequiredBuildValidation(t *testing.T) {
 		{"diff apply-result-out without apply", DiffRequiredBuildCmd(), []string{"--source", emptyFile, "--target", emptyFile, "--apply-result-out", "out.json"}, "--apply-result-out can only be used together with --apply"},
 		{"diff rollback with apply", DiffRequiredBuildCmd(), []string{"--rollback", "plan.json", "--apply"}, "--rollback cannot be combined with --apply"},
 		{"diff invalid output", DiffRequiredBuildCmd(), []string{"--source", emptyFile, "--target", emptyFile, "-o", "xml"}, "invalid output format"},
+		{"diff rollback invalid output before apply", DiffRequiredBuildCmd(), []string{"--rollback", "/nonexistent-plan.json", "-o", "xml"}, "invalid output format"},
+		{"diff apply empty target rejected", DiffRequiredBuildCmd(), []string{"--source", rbSource, "--target", emptyFile, "--apply"}, "target file has no repositories"},
 	}
 
 	for _, tt := range tests {

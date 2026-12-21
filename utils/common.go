@@ -1,7 +1,9 @@
 package utils
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -94,15 +96,19 @@ func normalizePath(path string) string {
 	return path
 }
 
-// ParseFile is a universal function that parses YAML or JSON files into the provided struct pointer
-func ParseFile[T any](filePath string, out *T) error {
+// Warnf prints a warning to stderr without aborting the command.
+func Warnf(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "warning: "+format+"\n", args...)
+}
+
+func readInput(filePath string) ([]byte, error) {
 	if filePath == "-" {
 		// Read from stdin (cross-platform)
 		data, err := io.ReadAll(os.Stdin)
 		if err != nil {
-			return fmt.Errorf("failed to read from stdin: %w", err)
+			return nil, fmt.Errorf("failed to read from stdin: %w", err)
 		}
-		return parseData(filePath, data, out)
+		return data, nil
 	}
 
 	// Normalize the file path
@@ -110,17 +116,57 @@ func ParseFile[T any](filePath string, out *T) error {
 
 	// Validate the file path
 	if !isSafePath(filePath) {
-		return fmt.Errorf("invalid file path")
+		return nil, fmt.Errorf("invalid file path")
 	}
 
 	cleanPath := filepath.Clean(filePath)
 	data, err := os.ReadFile(cleanPath)
 	if err != nil {
-		return fmt.Errorf("failed to read file %s: %w", filePath, err)
+		return nil, fmt.Errorf("failed to read file %s: %w", filePath, err)
+	}
+	return data, nil
+}
+
+// ParseFile is a universal function that parses YAML or JSON files into the provided struct pointer
+func ParseFile[T any](filePath string, out *T) error {
+	data, err := readInput(filePath)
+	if err != nil {
+		return err
 	}
 
 	// Parse the data based on extension
 	return parseData(filePath, data, out)
+}
+
+// ParseFileWarnUnknown parses the file like ParseFile but additionally emits a
+// warning to stderr if unknown or duplicate mapping keys are present. Parsing
+// stays backward compatible: malformed-extra-field files are still accepted.
+func ParseFileWarnUnknown[T any](filePath string, out *T) error {
+	data, err := readInput(filePath)
+	if err != nil {
+		return err
+	}
+	if err := parseData(filePath, data, out); err != nil {
+		return err
+	}
+
+	var strict T
+	ext := strings.ToLower(filepath.Ext(filePath))
+	switch ext {
+	case ".json":
+		dec := json.NewDecoder(bytes.NewReader(data))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&strict); err != nil && !errors.Is(err, io.EOF) {
+			Warnf("%s: unknown or duplicate field may be ignored: %v", filePath, err)
+		}
+	default:
+		dec := yaml.NewDecoder(bytes.NewReader(data))
+		dec.KnownFields(true)
+		if err := dec.Decode(&strict); err != nil && !errors.Is(err, io.EOF) {
+			Warnf("%s: unknown or duplicate field may be ignored: %v", filePath, err)
+		}
+	}
+	return nil
 }
 
 // parseData parses the byte slice into the struct based on file extension

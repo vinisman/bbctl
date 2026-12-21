@@ -129,6 +129,7 @@ func defaultReviewerConditionFromAPI(rc openapi.RestPullRequestCondition) models
 	for _, g := range rc.ReviewerGroups {
 		out.ReviewerGroups = append(out.ReviewerGroups, defaultReviewerGroupFromAPI(g))
 	}
+	out.Normalize()
 	return out
 }
 
@@ -364,19 +365,33 @@ func (r *defaultReviewerResolver) buildRequest(projectKey, repositorySlug string
 		TargetMatcher:     defaultReviewerMatcherToAPI(cond.TargetMatcher),
 	}
 
+	reviewers := make([]models.DefaultReviewerUser, 0, len(cond.Reviewers))
 	for i, reviewer := range cond.Reviewers {
 		resolved, err := r.resolveUser(reviewer)
 		if err != nil {
 			return req, fmt.Errorf("reviewers[%d]: %w", i, err)
 		}
-		req.Reviewers = append(req.Reviewers, defaultReviewerUserToAPI(resolved))
+		reviewers = append(reviewers, resolved)
 	}
+	groups := make([]models.DefaultReviewerGroup, 0, len(cond.ReviewerGroups))
 	for i, group := range cond.ReviewerGroups {
 		resolved, err := r.resolveGroup(projectKey, repositorySlug, group)
 		if err != nil {
 			return req, fmt.Errorf("reviewerGroups[%d]: %w", i, err)
 		}
-		req.ReviewerGroups = append(req.ReviewerGroups, defaultReviewerGroupToAPI(resolved))
+		groups = append(groups, resolved)
+	}
+
+	normalized := models.DefaultReviewerCondition{
+		Reviewers:      reviewers,
+		ReviewerGroups: groups,
+	}
+	normalized.Normalize()
+	for _, reviewer := range normalized.Reviewers {
+		req.Reviewers = append(req.Reviewers, defaultReviewerUserToAPI(reviewer))
+	}
+	for _, group := range normalized.ReviewerGroups {
+		req.ReviewerGroups = append(req.ReviewerGroups, defaultReviewerGroupToAPI(group))
 	}
 	return req, nil
 }
@@ -641,6 +656,52 @@ func (c *Client) deleteDefaultReviewerConditions(tasks []defaultReviewerTask) []
 	return results
 }
 
+// validateDefaultReviewerConditions performs pre-flight validation of all
+// conditions (schema and reviewer/group name resolution) without mutating
+// anything in Bitbucket. It lets diff --apply fail before the first delete
+// instead of leaving a partially applied state.
+func (c *Client) validateDefaultReviewerConditions(tasks []defaultReviewerTask, requireID bool) error {
+	if len(tasks) == 0 {
+		return nil
+	}
+	resolver := newDefaultReviewerResolver(c)
+	var errs []string
+	for _, task := range tasks {
+		scope := defaultReviewerScope{projectKey: task.projectKey, repositorySlug: task.repositorySlug}
+		label := defaultReviewerScopeLabel(scope)
+		if err := task.condition.Validate(requireID); err != nil {
+			errs = append(errs, fmt.Sprintf("%s: defaultReviewers[%d]: %v", label, task.conditionIndex, err))
+			continue
+		}
+		if _, err := resolver.buildRequest(task.projectKey, task.repositorySlug, task.condition); err != nil {
+			errs = append(errs, fmt.Sprintf("%s: defaultReviewers[%d]: %v", label, task.conditionIndex, err))
+			continue
+		}
+		if len(task.condition.Reviewers) == 0 && len(task.condition.ReviewerGroups) == 0 {
+			c.logger.Warn("Default reviewer condition has no reviewers or reviewer groups",
+				"project", task.projectKey,
+				"repo", task.repositorySlug,
+				"index", task.conditionIndex)
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("default reviewer validation failed: %s", strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+// ValidateProjectDefaultReviewerConditions validates project default reviewer
+// conditions and resolves reviewer/group names without applying changes.
+func (c *Client) ValidateProjectDefaultReviewerConditions(projects []models.ProjectDefaultReviewers, requireID bool) error {
+	return c.validateDefaultReviewerConditions(projectDefaultReviewerTasks(projects), requireID)
+}
+
+// ValidateRepositoryDefaultReviewerConditions validates repository default
+// reviewer conditions and resolves reviewer/group names without applying changes.
+func (c *Client) ValidateRepositoryDefaultReviewerConditions(repos []models.ExtendedRepository, requireID bool) error {
+	return c.validateDefaultReviewerConditions(repositoryDefaultReviewerTasks(repos), requireID)
+}
+
 func projectDefaultReviewerTasks(projects []models.ProjectDefaultReviewers) []defaultReviewerTask {
 	var tasks []defaultReviewerTask
 	for _, project := range projects {
@@ -862,6 +923,105 @@ func (c *Client) UpdateRepositoryDefaultReviewers(repos []models.ExtendedReposit
 				Execute()
 		})
 	return assembleRepositoryDefaultReviewerResults(repos, results, "errors occurred updating repository default reviewers")
+}
+
+// AreDefaultReviewerConditionsEqual compares two default reviewer conditions
+// semantically for diff/apply. Reviewers and reviewer groups are compared as
+// unordered sets. When both sides have an ID it is used for matching,
+// otherwise the name is used. DisplayId and matcher type Name are derived
+// metadata and are ignored, as is the reviewer group description.
+func AreDefaultReviewerConditionsEqual(a, b models.DefaultReviewerCondition) bool {
+	if a.RequiredApprovals != b.RequiredApprovals {
+		return false
+	}
+	if !defaultReviewerMatchersEqual(a.SourceMatcher, b.SourceMatcher) {
+		return false
+	}
+	if !defaultReviewerMatchersEqual(a.TargetMatcher, b.TargetMatcher) {
+		return false
+	}
+	if !defaultReviewerUsersEqual(a.Reviewers, b.Reviewers) {
+		return false
+	}
+	return defaultReviewerGroupsEqual(a.ReviewerGroups, b.ReviewerGroups)
+}
+
+func defaultReviewerMatchersEqual(a, b *models.DefaultReviewerMatcher) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	if a.Id != b.Id {
+		return false
+	}
+	if (a.Type == nil) != (b.Type == nil) {
+		return false
+	}
+	if a.Type != nil && a.Type.Id != b.Type.Id {
+		return false
+	}
+	return true
+}
+
+func defaultReviewerUsersEqual(a, b []models.DefaultReviewerUser) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	matched := make([]bool, len(b))
+	for _, x := range a {
+		found := false
+		for j, y := range b {
+			if matched[j] {
+				continue
+			}
+			if defaultReviewerUsersMatch(x, y) {
+				matched[j] = true
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+func defaultReviewerUsersMatch(a, b models.DefaultReviewerUser) bool {
+	if a.Id > 0 && b.Id > 0 {
+		return a.Id == b.Id
+	}
+	return a.Name != "" && b.Name != "" && a.Name == b.Name
+}
+
+func defaultReviewerGroupsEqual(a, b []models.DefaultReviewerGroup) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	matched := make([]bool, len(b))
+	for _, x := range a {
+		found := false
+		for j, y := range b {
+			if matched[j] {
+				continue
+			}
+			if defaultReviewerGroupsMatch(x, y) {
+				matched[j] = true
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+func defaultReviewerGroupsMatch(a, b models.DefaultReviewerGroup) bool {
+	if a.Id > 0 && b.Id > 0 {
+		return a.Id == b.Id
+	}
+	return a.Name != "" && b.Name != "" && a.Name == b.Name
 }
 
 // DeleteRepositoryDefaultReviewers deletes default reviewer conditions for multiple repositories.

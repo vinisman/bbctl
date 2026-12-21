@@ -157,6 +157,21 @@ type RepoDiff struct {
 	Delete []ExtendedRepository `json:"delete" yaml:"delete"`
 }
 
+// ProjectRollbackPlan represents a set of project-level changes that can be
+// executed (apply) or reversed (rollback).
+type ProjectRollbackPlan struct {
+	Delete []ProjectDefaultReviewers `json:"delete" yaml:"delete"`
+	Update []ProjectDefaultReviewers `json:"update" yaml:"update"`
+	Create []ProjectDefaultReviewers `json:"create" yaml:"create"`
+}
+
+// ProjectDiff is a diff container for project-scoped items.
+type ProjectDiff struct {
+	Create []ProjectDefaultReviewers `json:"create" yaml:"create"`
+	Update []ProjectDefaultReviewers `json:"update" yaml:"update"`
+	Delete []ProjectDefaultReviewers `json:"delete" yaml:"delete"`
+}
+
 // RepositoryYamlInput is the input format for create/update branch permissions
 // Uses RestRefRestrictionCreate which accepts users as strings
 type RepositoryYamlInput struct {

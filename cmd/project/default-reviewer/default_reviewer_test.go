@@ -10,7 +10,33 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/vinisman/bbctl/internal/config"
+	"github.com/vinisman/bbctl/internal/models"
 )
+
+func testDRMatcher(id, kind string) *models.DefaultReviewerMatcher {
+	return &models.DefaultReviewerMatcher{
+		Id:        id,
+		DisplayId: id,
+		Type:      &models.DefaultReviewerMatcherType{Id: kind, Name: kind},
+	}
+}
+
+func testDRCondition(id int32, approvals int32) models.DefaultReviewerCondition {
+	return models.DefaultReviewerCondition{
+		Id:                id,
+		RequiredApprovals: approvals,
+		SourceMatcher:     testDRMatcher("feature/*", "PATTERN"),
+		TargetMatcher:     testDRMatcher("refs/heads/main", "BRANCH"),
+	}
+}
+
+func testDRProject(key string, conditions ...models.DefaultReviewerCondition) models.ProjectDefaultReviewers {
+	p := models.ProjectDefaultReviewers{ProjectKey: key}
+	if conditions != nil {
+		p.DefaultReviewers = conditions
+	}
+	return p
+}
 
 func withTestConfig(t *testing.T) {
 	t.Helper()
@@ -44,7 +70,7 @@ func TestProjectDefaultReviewerCommandTree(t *testing.T) {
 	if cmd.Use != "default-reviewer" {
 		t.Fatalf("Use = %q", cmd.Use)
 	}
-	want := []string{"get", "create", "update", "delete"}
+	want := []string{"get", "create", "update", "delete", "diff"}
 	got := map[string]bool{}
 	for _, sub := range cmd.Commands() {
 		got[sub.Name()] = true
@@ -66,6 +92,7 @@ func TestProjectDefaultReviewerCommandFlags(t *testing.T) {
 		{"create", CreateDefaultReviewerCmd(), []string{"input", "output"}},
 		{"update", UpdateDefaultReviewerCmd(), []string{"input", "output"}},
 		{"delete", DeleteDefaultReviewerCmd(), []string{"input", "projectKey", "ids"}},
+		{"diff", DiffDefaultReviewerCmd(), []string{"source", "target", "output", "apply", "force-update", "apply-result-out", "apply-rollback-out", "rollback", "quiet"}},
 	}
 
 	for _, tt := range tests {
@@ -83,6 +110,7 @@ func TestProjectDefaultReviewerValidation(t *testing.T) {
 	withTestConfig(t)
 
 	emptyProjects := writeTempFile(t, "empty.yaml", "projects: []\n")
+	projectWithCondition := writeTempFile(t, "with-condition.yaml", "projects:\n  - projectKey: DEMO\n    defaultReviewers:\n      - id: 1\n        requiredApprovals: 1\n        sourceMatcher:\n          id: main\n          type:\n            id: BRANCH\n        targetMatcher:\n          id: main\n          type:\n            id: BRANCH\n")
 	projectWithoutConditions := writeTempFile(t, "no-conditions.yaml", "projects:\n  - projectKey: DEMO\n")
 	projectWithoutKey := writeTempFile(t, "no-key.yaml", `projects:
   - defaultReviewers:
@@ -169,6 +197,12 @@ func TestProjectDefaultReviewerValidation(t *testing.T) {
 		{"get without args", GetDefaultReviewerCmd(), nil, "please specify --projectKey or --input"},
 		{"get input and flags", GetDefaultReviewerCmd(), []string{"--input", emptyProjects, "--projectKey", "DEMO"}, "--input cannot be used together"},
 		{"get empty input file", GetDefaultReviewerCmd(), []string{"--input", emptyProjects}, "no projects found in file"},
+		{"diff missing files", DiffDefaultReviewerCmd(), nil, "both --source and --target are required"},
+		{"diff apply-result-out without apply", DiffDefaultReviewerCmd(), []string{"--source", emptyProjects, "--target", emptyProjects, "--apply-result-out", "out.json"}, "--apply-result-out can only be used together with --apply"},
+		{"diff apply-rollback-out without apply", DiffDefaultReviewerCmd(), []string{"--source", emptyProjects, "--target", emptyProjects, "--apply-rollback-out", "plan.json"}, "--apply-rollback-out can only be used together with --apply"},
+		{"diff rollback with apply", DiffDefaultReviewerCmd(), []string{"--rollback", "plan.json", "--apply"}, "--rollback cannot be combined with --apply"},
+		{"diff invalid output", DiffDefaultReviewerCmd(), []string{"--source", emptyProjects, "--target", emptyProjects, "-o", "xml"}, "invalid output format"},
+		{"diff apply empty target rejected", DiffDefaultReviewerCmd(), []string{"--source", projectWithCondition, "--target", emptyProjects, "--apply"}, "target file has no projects"},
 	}
 
 	for _, tt := range tests {
@@ -178,5 +212,48 @@ func TestProjectDefaultReviewerValidation(t *testing.T) {
 				t.Fatalf("got error %v, want containing %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestGenerateProjectDefaultReviewerDiff(t *testing.T) {
+	ordered := testDRCondition(1, 1)
+	ordered.Reviewers = []models.DefaultReviewerUser{{Id: 1, Name: "a"}, {Id: 2, Name: "b"}}
+	ordered.ReviewerGroups = []models.DefaultReviewerGroup{{Id: 1, Name: "g1"}, {Id: 2, Name: "g2"}}
+
+	reordered := testDRCondition(1, 1)
+	reordered.Reviewers = []models.DefaultReviewerUser{{Id: 2, Name: "b"}, {Id: 1, Name: "a"}}
+	reordered.ReviewerGroups = []models.DefaultReviewerGroup{{Id: 2, Name: "g2"}, {Id: 1, Name: "g1"}}
+
+	src := []models.ProjectDefaultReviewers{
+		testDRProject("DEMO", ordered, testDRCondition(2, 1), testDRCondition(3, 1)),
+		testDRProject("OPS", testDRCondition(5, 1)),
+	}
+	tgt := []models.ProjectDefaultReviewers{
+		testDRProject("DEMO", reordered, testDRCondition(2, 2), testDRCondition(4, 1), testDRCondition(0, 1)),
+		testDRProject("NEW", testDRCondition(9, 1)),
+	}
+
+	diff, err := generateProjectDefaultReviewerDiff(src, tgt)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(diff.Create) != 2 || len(diff.Create[0].DefaultReviewers) != 2 || len(diff.Create[1].DefaultReviewers) != 1 {
+		t.Fatalf("unexpected create: %+v", diff.Create)
+	}
+	if len(diff.Update) != 1 || len(diff.Update[0].DefaultReviewers) != 1 || diff.Update[0].DefaultReviewers[0].Id != 2 {
+		t.Fatalf("unexpected update: %+v", diff.Update)
+	}
+	if len(diff.Delete) != 2 {
+		t.Fatalf("unexpected delete: %+v", diff.Delete)
+	}
+	foundIDs := map[string]map[int32]bool{}
+	for _, p := range diff.Delete {
+		foundIDs[p.ProjectKey] = map[int32]bool{}
+		for _, c := range p.DefaultReviewers {
+			foundIDs[p.ProjectKey][c.Id] = true
+		}
+	}
+	if !foundIDs["DEMO"][3] || !foundIDs["OPS"][5] {
+		t.Fatalf("unexpected delete ids: %+v", foundIDs)
 	}
 }

@@ -21,6 +21,43 @@ func validDefaultReviewerCondition() DefaultReviewerCondition {
 	}
 }
 
+func TestDefaultReviewerConditionNormalize(t *testing.T) {
+	cond := DefaultReviewerCondition{
+		Reviewers: []DefaultReviewerUser{
+			{Id: 2, Name: "user2"},
+			{Id: 1, Name: "user1b"},
+			{Id: 1, Name: "user1a"},
+		},
+		ReviewerGroups: []DefaultReviewerGroup{
+			{Id: 5, Name: "group5"},
+			{Id: 3, Name: "group3b"},
+			{Id: 3, Name: "group3a"},
+		},
+	}
+	cond.Normalize()
+
+	wantReviewers := []DefaultReviewerUser{
+		{Id: 1, Name: "user1a"},
+		{Id: 1, Name: "user1b"},
+		{Id: 2, Name: "user2"},
+	}
+	for i, want := range wantReviewers {
+		if cond.Reviewers[i] != want {
+			t.Fatalf("reviewers[%d] = %+v, want %+v", i, cond.Reviewers[i], want)
+		}
+	}
+	wantGroups := []DefaultReviewerGroup{
+		{Id: 3, Name: "group3a"},
+		{Id: 3, Name: "group3b"},
+		{Id: 5, Name: "group5"},
+	}
+	for i, want := range wantGroups {
+		if cond.ReviewerGroups[i] != want {
+			t.Fatalf("reviewerGroups[%d] = %+v, want %+v", i, cond.ReviewerGroups[i], want)
+		}
+	}
+}
+
 func TestDefaultReviewerConditionValidate(t *testing.T) {
 	tests := []struct {
 		name      string

@@ -945,6 +945,54 @@ bbctl repo webhook diff --source hooks_v1.json --target hooks_v2.json --force-up
 bbctl repo webhook diff --rollback out/rollback-webhooks.yaml -o json
 ```
 
+### GitOps: diff/apply for default reviewers
+The same workflow is available for repository and project default reviewer conditions.
+
+```
+# Repository-level: export current state, prepare edited target, show diff
+bbctl repo default-reviewer get -s DEMO/app-api -o yaml > out/dr-current.yaml
+bbctl repo default-reviewer diff \
+  --source out/dr-current.yaml --target out/dr-target.yaml -o yaml
+
+# Apply (delete -> update -> create), save result and rollback plan
+bbctl repo default-reviewer diff \
+  --source out/dr-current.yaml --target out/dr-target.yaml \
+  --apply -o yaml \
+  --apply-result-out out/created-updated-dr.json \
+  --apply-rollback-out out/rollback-dr.yaml
+
+# Rollback previously applied repository-level changes
+bbctl repo default-reviewer diff --rollback out/rollback-dr.yaml -o json
+
+# Project-level: same options via project command
+bbctl project default-reviewer get -k DEMO -o yaml > out/dr-project-current.yaml
+bbctl project default-reviewer diff \
+  --source out/dr-project-current.yaml --target out/dr-project-target.yaml -o json
+bbctl project default-reviewer diff \
+  --source out/dr-project-current.yaml --target out/dr-project-target.yaml \
+  --apply -o yaml --apply-rollback-out out/rollback-project-dr.yaml
+bbctl project default-reviewer diff --rollback out/rollback-project-dr.yaml -o json
+```
+
+Notes:
+- Repositories are matched by `projectKey + repositorySlug`, projects by `projectKey`; conditions are matched by numeric `id`.
+- Conditions in target without `id` are always creations; source conditions missing from target are deleted.
+- `reviewers` and `reviewerGroups` are compared as unordered sets; order and derived metadata (`displayId`, matcher `type.name`, group `description`) do not produce false updates.
+- `--force-update` includes all target conditions whose `id` exists in source in the update section.
+- `--apply-result-out` and `--apply-rollback-out` require `--apply`; output format is controlled by `-o` (`json` or `yaml`).
+- Safety checks for all `diff --apply` commands (`repo/project default-reviewer`, `repo required-build`, `repo webhook`):
+  - `-o` is validated before any API call;
+  - duplicate repository/project keys or item IDs and unknown YAML/JSON fields are reported as warnings on stderr (parsing stays backward compatible);
+  - default-reviewer conditions are validated and reviewer/group names resolved before the first delete;
+  - an empty target (`repositories: []` / `projects: []`) that would delete existing items is rejected; pass `--allow-empty-target` to confirm;
+  - if apply fails midway, the rollback plan is still written to `--apply-rollback-out` using partial results;
+  - `--rollback` warns on stderr if extra apply-related flags are supplied instead of silently ignoring them.
+
+Known limitations (default reviewers diff/apply):
+- Condition lookup uses a single REST page (`getDefaultReviewerConditions` does not paginate); for repositories/projects with more conditions than the Bitbucket page size, missing conditions may be treated as absent. Verify against `get` output before large apply runs.
+- Conditions are matched by numeric `id`. After a rollback that deletes and re-creates a condition, Bitbucket assigns a new `id`; update the target/source files to the new IDs before diffing again.
+- Duplicate repository/project keys or condition IDs inside an input file are reported as warnings and resolved as last-wins (strict rejection is not enforced for backward compatibility).
+
 ## User Management Examples
 
 List users in plain format
